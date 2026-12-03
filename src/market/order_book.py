@@ -136,6 +136,73 @@ class LimitOrderBook:
 
         return new_trades
 
+    
+    def submit_market_order(
+        self, order_id: str, side: Side | str, quantity: int
+    ) -> tuple[list[Trade], int]:
+        """Execute against available opposing liquidity without resting.
+
+        Returns the generated trades and any unfilled quantity.
+        """
+        if not isinstance(order_id, str) or not order_id.strip():
+            raise ValueError("Order ID must be a non-empty string.")
+        if order_id in self.used_order_ids:
+            raise ValueError(f"Order ID already used: {order_id}")
+
+        try:
+            side = Side(side.upper())
+        except (ValueError, AttributeError):
+            raise ValueError("Side must be BUY or SELL.") from None
+
+        if (
+            isinstance(quantity, bool)
+            or not isinstance(quantity, int)
+            or quantity <= 0
+        ):
+            raise ValueError("Quantity must be a positive integer.")
+
+        self.used_order_ids.add(order_id)
+        self._next_timestamp += 1
+        remaining = quantity
+        new_trades: list[Trade] = []
+
+        while remaining > 0:
+            resting = self._best_opposing_order(side)
+            if resting is None:
+                break
+
+            fill_qty = min(remaining, resting.remaining)
+            trade = Trade(
+                trade_id=self._next_trade_id,
+                buy_order_id=(
+                    order_id if side == Side.BUY else resting.order_id
+                ),
+                sell_order_id=(
+                    resting.order_id if side == Side.BUY else order_id
+                ),
+                price=resting.price,
+                quantity=fill_qty,
+                timestamp=self._next_timestamp,
+            )
+
+            self._next_trade_id += 1
+            self.trades.append(trade)
+            new_trades.append(trade)
+
+            remaining -= fill_qty
+            resting.remaining -= fill_qty
+
+            if resting.remaining == 0:
+                resting.status = OrderStatus.FILLED
+                self.active_orders.pop(resting.order_id, None)
+            else:
+                resting.status = OrderStatus.PARTIALLY_FILLED
+
+            self._remove_empty_levels()
+
+        return new_trades, remaining
+
+
     def cancel_order(self, order_id: str) -> bool:
         order = self.active_orders.pop(order_id, None)
         if order is None:
