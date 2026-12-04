@@ -14,7 +14,6 @@ class ToxicityConfig:
 
     volatility_reference: float = 0.01
 
-    # Calibrated against the current benchmark observations.
     toxic_threshold: float = 0.60
     recovery_threshold: float = 0.35
 
@@ -38,6 +37,7 @@ class ToxicityDetector:
         self._validate_config()
 
         self._consecutive_fills = 0
+        self._fills_since_observation = 0
         self._safe_observations = 0
         self._toxic_state = False
 
@@ -60,30 +60,36 @@ class ToxicityDetector:
             raise ValueError("Toxicity weights must sum to 1.")
 
         if (
-            c.volatility_reference <= 0
-            or not math.isfinite(c.volatility_reference)
+            not math.isfinite(c.volatility_reference)
+            or c.volatility_reference <= 0
         ):
             raise ValueError(
                 "Volatility reference must be positive and finite."
             )
 
         if not (
-            0 <= c.recovery_threshold < c.toxic_threshold <= 1
+            math.isfinite(c.toxic_threshold)
+            and math.isfinite(c.recovery_threshold)
+            and 0 <= c.recovery_threshold < c.toxic_threshold <= 1
         ):
             raise ValueError(
                 "Invalid toxicity/recovery thresholds."
             )
 
         if (
-            c.recovery_observations <= 0
+            isinstance(c.recovery_observations, bool)
+            or not isinstance(c.recovery_observations, int)
+            or c.recovery_observations <= 0
+            or isinstance(c.max_consecutive_fills, bool)
+            or not isinstance(c.max_consecutive_fills, int)
             or c.max_consecutive_fills <= 0
         ):
             raise ValueError(
-                "Recovery and fill counts must be positive."
+                "Recovery and fill counts must be positive integers."
             )
 
     def record_fill(self, count: int = 1) -> None:
-        """Record consecutive market-maker fills."""
+        """Record fills since the previous observation."""
 
         if (
             isinstance(count, bool)
@@ -94,7 +100,7 @@ class ToxicityDetector:
                 "Fill count must be a non-negative integer."
             )
 
-        self._consecutive_fills += count
+        self._fills_since_observation += count
 
     def observe(
         self,
@@ -127,6 +133,14 @@ class ToxicityDetector:
             raise ValueError("Volatility cannot be negative.")
 
         c = self.config
+
+        # A fill streak only continues across consecutive active intervals.
+        if self._fills_since_observation > 0:
+            self._consecutive_fills += self._fills_since_observation
+        else:
+            self._consecutive_fills = 0
+
+        self._fills_since_observation = 0
 
         book_signal = abs(book_imbalance)
         trade_signal = abs(trade_imbalance)
@@ -164,14 +178,13 @@ class ToxicityDetector:
         if fill_signal >= 0.8:
             reasons.append("consecutive_fills")
 
-        # Enter toxic state when the calibrated threshold is reached.
         if score >= c.toxic_threshold:
             self._toxic_state = True
             self._safe_observations = 0
 
-        # Require consecutive safe observations before recovery.
         elif score <= c.recovery_threshold:
-            self._safe_observations += 1
+            if self._toxic_state:
+                self._safe_observations += 1
 
         else:
             self._safe_observations = 0
@@ -185,6 +198,7 @@ class ToxicityDetector:
             self._toxic_state = False
             self._safe_observations = 0
             self._consecutive_fills = 0
+            self._fills_since_observation = 0
 
         return ToxicityResult(
             score=score,

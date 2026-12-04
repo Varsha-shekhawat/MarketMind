@@ -10,12 +10,17 @@ class PricingConfig:
     gamma: float = 0.01
     liquidity_k: float = 1.5
     horizon: float = 1.0
+
     base_half_spread_ticks: float = 1.0
-    volatility_multiplier: float = 1.0
-    max_half_spread_ticks: float = 100.0
+    volatility_multiplier: float = 0.5
+    max_half_spread_ticks: float = 20.0
+
     max_inventory: int = 100
     inventory_skew_ticks_per_unit: float = 0.5
+    max_inventory_skew_ticks: float = 20.0
+
     max_imbalance_shift_ticks: float = 2.0
+
     base_quote_size: int = 10
     max_quote_size: int = 20
 
@@ -31,45 +36,54 @@ class Quote:
 
 
 class AdaptivePricingModel:
-    """Explainable Avellaneda–Stoikov-inspired quote pricing model.
+    """Calculates adaptive market-making quotes using market conditions."""
 
-    Volatility is measured as the standard deviation of fractional
-    mid-price returns. Prices and quote widths are expressed in ticks.
-    """
-
-    def __init__(self, config: PricingConfig | None = None) -> None:
+    def __init__(self, config: PricingConfig | None = None):
         self.config = config or PricingConfig()
         self._validate_config()
 
     def _validate_config(self) -> None:
-        c = self.config
+        config = self.config
 
-        positive_values = {
-            "gamma": c.gamma,
-            "liquidity_k": c.liquidity_k,
-            "horizon": c.horizon,
-            "base_half_spread_ticks": c.base_half_spread_ticks,
-            "max_half_spread_ticks": c.max_half_spread_ticks,
-            "inventory_skew_ticks_per_unit": c.inventory_skew_ticks_per_unit,
-        }
+        if config.gamma <= 0:
+            raise ValueError("gamma must be positive.")
 
-        for name, value in positive_values.items():
-            if not math.isfinite(value) or value <= 0:
-                raise ValueError(f"{name} must be positive and finite.")
+        if config.liquidity_k <= 0:
+            raise ValueError("liquidity_k must be positive.")
 
-        nonnegative_values = {
-            "volatility_multiplier": c.volatility_multiplier,
-            "max_imbalance_shift_ticks": c.max_imbalance_shift_ticks,
-        }
+        if config.horizon <= 0:
+            raise ValueError("horizon must be positive.")
 
-        for name, value in nonnegative_values.items():
-            if not math.isfinite(value) or value < 0:
-                raise ValueError(f"{name} must be non-negative and finite.")
+        if config.base_half_spread_ticks < 0:
+            raise ValueError("base_half_spread_ticks cannot be negative.")
 
-        if c.max_inventory <= 0:
+        if config.volatility_multiplier < 0:
+            raise ValueError("volatility_multiplier cannot be negative.")
+
+        if config.max_half_spread_ticks <= 0:
+            raise ValueError("max_half_spread_ticks must be positive.")
+
+        if config.max_inventory <= 0:
             raise ValueError("max_inventory must be positive.")
-        if c.base_quote_size <= 0 or c.max_quote_size < c.base_quote_size:
-            raise ValueError("Invalid quote size configuration.")
+
+        if config.inventory_skew_ticks_per_unit < 0:
+            raise ValueError("inventory_skew_ticks_per_unit cannot be negative.")
+
+        if config.max_inventory_skew_ticks < 0:
+            raise ValueError("max_inventory_skew_ticks cannot be negative.")
+
+        if config.max_imbalance_shift_ticks < 0:
+            raise ValueError("max_imbalance_shift_ticks cannot be negative.")
+
+        if config.base_quote_size <= 0:
+            raise ValueError("base_quote_size must be positive.")
+
+        if config.max_quote_size <= 0:
+            raise ValueError("max_quote_size must be positive.")
+
+    @staticmethod
+    def _clamp(value: float, lower: float, upper: float) -> float:
+        return max(lower, min(value, upper))
 
     def calculate_quote(
         self,
@@ -81,102 +95,138 @@ class AdaptivePricingModel:
         best_bid: int | None = None,
         best_ask: int | None = None,
     ) -> Quote:
-        c = self.config
-
         if not math.isfinite(mid_price) or mid_price <= 0:
-            raise ValueError("Mid-price must be positive and finite.")
-        if isinstance(inventory, bool) or not isinstance(inventory, int):
-            raise ValueError("Inventory must be an integer.")
-        if abs(inventory) > c.max_inventory:
-            raise ValueError("Inventory exceeds configured hard limit.")
+            raise ValueError("mid_price must be a positive finite number.")
+
         if not math.isfinite(volatility) or volatility < 0:
-            raise ValueError("Volatility must be finite and non-negative.")
-        if not -1 <= book_imbalance <= 1:
-            raise ValueError("Book imbalance must be between -1 and 1.")
-        if not -1 <= trade_imbalance <= 1:
-            raise ValueError("Trade imbalance must be between -1 and 1.")
+            raise ValueError("volatility must be a non-negative finite number.")
+
+        if not math.isfinite(book_imbalance):
+            raise ValueError("book_imbalance must be finite.")
+
+        if not math.isfinite(trade_imbalance):
+            raise ValueError("trade_imbalance must be finite.")
+
+        if not isinstance(inventory, int):
+            raise ValueError("inventory must be an integer.")
+
+        if abs(inventory) > self.config.max_inventory:
+            raise ValueError("inventory exceeds the configured maximum.")
 
         if best_bid is not None and best_bid <= 0:
-            raise ValueError("Best bid must be positive.")
-        if best_ask is not None and best_ask <= 0:
-            raise ValueError("Best ask must be positive.")
-        if (
-            best_bid is not None
-            and best_ask is not None
-            and best_bid >= best_ask
-        ):
-            raise ValueError("Reference order book must not be crossed.")
+            raise ValueError("best_bid must be positive.")
 
+        if best_ask is not None and best_ask <= 0:
+            raise ValueError("best_ask must be positive.")
+
+        if best_bid is not None and best_ask is not None:
+            if best_bid >= best_ask:
+                raise ValueError("best_bid must be lower than best_ask.")
+
+        config = self.config
+
+        inventory_ratio = self._clamp(
+            inventory / config.max_inventory,
+            -1.0,
+            1.0,
+        )
+
+        # Increase the price adjustment as inventory approaches its limit.
+        inventory_skew = (
+            -inventory_ratio * config.max_inventory_skew_ticks
+        )
+
+        # Combine order-book and trade-flow signals.
+        flow_signal = self._clamp(
+            (book_imbalance + trade_imbalance) / 2.0,
+            -1.0,
+            1.0,
+        )
+
+        flow_shift = (
+            flow_signal * config.max_imbalance_shift_ticks
+        )
+
+        reservation_price = (
+            mid_price + inventory_skew + flow_shift
+        )
+
+        # Volatility-dependent spread protection.
         sigma_price = mid_price * volatility
 
-        # Inventory moves the reservation price away from the market mid.
-        inventory_risk = (
-            c.gamma * sigma_price**2 * c.horizon
-        )
-        reservation = mid_price - inventory * inventory_risk
-
-        # Order-flow imbalance shifts the reservation price toward the
-        # side experiencing stronger buying or selling pressure.
-        flow_signal = (book_imbalance + trade_imbalance) / 2
-        flow_shift = (
-            flow_signal * c.max_imbalance_shift_ticks
-        )
-        reservation += flow_shift
-
-        # Simplified A-S-inspired risk premium plus a volatility buffer.
-        avellaneda_half_spread = (
-            0.5 * c.gamma * sigma_price**2 * c.horizon
-            + math.log1p(c.gamma / c.liquidity_k) / c.gamma
+        volatility_risk = (
+            0.5
+            * config.gamma
+            * (sigma_price ** 2)
+            * config.horizon
         )
 
         volatility_buffer = (
-            c.volatility_multiplier * sigma_price
+            config.volatility_multiplier * sigma_price
         )
 
-        half_spread = (
-            c.base_half_spread_ticks
-            + avellaneda_half_spread
+        # Liquidity-sensitive spread component.
+        avellaneda_component = (
+            math.log1p(config.gamma / config.liquidity_k)
+            / config.gamma
+        )
+
+        raw_half_spread = (
+            config.base_half_spread_ticks
+            + avellaneda_component
+            + volatility_risk
             + volatility_buffer
         )
-        half_spread = min(half_spread, c.max_half_spread_ticks)
 
-        bid = max(1, math.floor(reservation - half_spread))
-        ask = max(bid + 1, math.ceil(reservation + half_spread))
+        half_spread = self._clamp(
+            raw_half_spread,
+            1.0,
+            config.max_half_spread_ticks,
+        )
 
-        # Keep quotes passive relative to the current opposing best price.
+        bid_price = math.floor(
+            reservation_price - half_spread
+        )
+
+        ask_price = math.ceil(
+            reservation_price + half_spread
+        )
+
+        # Keep quotes passive relative to the current order book.
         if best_ask is not None:
-            bid = min(bid, best_ask - 1)
+            bid_price = min(bid_price, best_ask - 1)
+
         if best_bid is not None:
-            ask = max(ask, best_bid + 1)
+            ask_price = max(ask_price, best_bid + 1)
 
-        # Inventory-aware size skew: reduce buying when long and
-        # reduce selling when short.
-        inventory_ratio = inventory / c.max_inventory
-
-        bid_factor = max(0.0, 1.0 - inventory_ratio)
-        ask_factor = max(0.0, 1.0 + inventory_ratio)
+        # Inventory-aware sizing:
+        # Long inventory reduces buying and increases selling.
+        # Short inventory reduces selling and increases buying.
+        bid_size_factor = max(0.0, 1.0 - inventory_ratio)
+        ask_size_factor = max(0.0, 1.0 + inventory_ratio)
 
         bid_size = min(
-            c.max_quote_size,
-            math.floor(c.base_quote_size * bid_factor),
-        )
-        ask_size = min(
-            c.max_quote_size,
-            math.floor(c.base_quote_size * ask_factor),
+            config.max_quote_size,
+            int(round(config.base_quote_size * bid_size_factor)),
         )
 
-        # Hard inventory boundary: never quote in the direction
-        # that would increase an already-maximal position.
-        if inventory >= c.max_inventory:
+        ask_size = min(
+            config.max_quote_size,
+            int(round(config.base_quote_size * ask_size_factor)),
+        )
+
+        # Do not quote a side that would increase an already-maximal position.
+        if inventory >= config.max_inventory:
             bid_size = 0
-        if inventory <= -c.max_inventory:
+
+        if inventory <= -config.max_inventory:
             ask_size = 0
 
         return Quote(
-            bid_price=bid,
-            ask_price=ask,
+            bid_price=max(1, bid_price),
+            ask_price=max(1, ask_price),
             bid_size=bid_size,
             ask_size=ask_size,
-            reservation_price=reservation,
+            reservation_price=reservation_price,
             half_spread=half_spread,
         )

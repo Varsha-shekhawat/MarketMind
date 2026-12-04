@@ -148,7 +148,7 @@ class SimulatedExchange:
             "reference_price": self.reference_price,
             "best_bid": self.book.best_bid,
             "best_ask": self.book.best_ask,
-            "mid_price": self.book.mid_price,
+            "mid_price": self.mid_price,
             "bids": depth["bids"],
             "asks": depth["asks"],
             "trade_count": len(self.market_trades),
