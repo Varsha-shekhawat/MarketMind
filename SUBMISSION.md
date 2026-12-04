@@ -1,93 +1,89 @@
-# MarketMind — Competition Submission
 
-**Problem:** Problem Statement 3 — Architect an Automated Market-Making Agent  
+# MarketMind - Competition Submission
+
+**Problem:** Problem Statement 3 - Architect an Automated Market-Making Agent  
 **Candidate:** Varsha Shekhawat  
 **Institution:** VIT-AP University  
-**College Roll Number:** 23BCE7221 
+**College Roll Number:** 23BCE7221  
 **GitHub Repository:** https://github.com/Varsha-shekhawat/MarketMind  
-**Target Commit SHA:** [ADD FINAL COMMIT SHA]
+**Target Commit SHA:** 42095dd27383d60c4276f7a5f5bf0e8034d8230f
 
 ## 1. Problem Definition
 
-The objective is to build an automated market-making agent that generates competitive buy and sell quotes while managing inventory risk and responding to adverse selection and toxic order flow.
-
-A market maker needs to balance quote competitiveness with the risk of holding unwanted inventory or trading against better-informed participants. MarketMind addresses this through a simulated exchange and an adaptive quoting strategy supported by independent risk controls.
+The objective is to develop an automated market-making agent that generates competitive two-sided quotes while controlling inventory exposure and responding to adverse selection and toxic order flow. The system must balance execution opportunities against market, liquidity, and inventory risks.
 
 ## 2. Solution Approach with Use Case
 
-MarketMind uses an adaptive pricing strategy inspired by the Avellaneda–Stoikov model. It considers inventory exposure and market conditions when generating quotes.
+MarketMind implements an adaptive pricing strategy inspired by the Avellaneda-Stoikov model. It adjusts quote prices and sizes using inventory, volatility, order-book imbalance, and trade imbalance.
 
-The system also includes fixed-spread and inventory-aware baseline strategies for comparison. A toxicity detector monitors market volatility, order-book imbalance, trade imbalance, and consecutive fills. The risk manager checks inventory, order size, notional exposure, available cash, potential losses, and other configured limits before quote placement.
+Fixed-spread and inventory-aware strategies provide comparison baselines. A toxicity detector monitors market conditions and consecutive fills, while a separate risk manager enforces configured limits before quote placement.
 
-A practical use case is an automated market maker operating in a volatile market. When market conditions become unfavourable, the system can adjust its quotes or restrict trading through its risk controls.
+A representative use case is an automated market maker operating in changing market conditions. It adjusts quotes as inventory and market signals change and can halt trading when risk limits are breached.
 
 ## 3. User Interface Design
 
-A Streamlit dashboard provides an interactive interface for running simulations and viewing performance.
-
-It displays simulation information such as inventory, cash balance, and P&L, along with benchmark results and strategy comparisons. This makes it easier to observe how the agent behaves under different market conditions.
+A Streamlit dashboard provides an interface for running simulations and inspecting market-making performance. It presents simulation information, inventory, cash balance, P&L, and strategy comparisons using interactive visualizations.
 
 ## 4. System Architecture and Technical Approach
 
-The project is developed in Python and divided into independent modules:
+The project is implemented in Python with modular components:
 
 - Market: Limit order book and simulated exchange.
 - Market Data: Volatility and order-flow observations.
-- Strategy: Adaptive pricing and baseline market-making strategies.
+- Strategy: Adaptive pricing and baseline strategies.
 - Risk: Toxicity detection and risk validation.
-- Execution: Order placement, fill processing, and reconciliation.
+- Execution: Order placement, fill processing, and accounting reconciliation.
 - Analytics: Accounting, P&L, and performance metrics.
 - Agents: Random, momentum, informed, and liquidity-taking participants.
-- Experiments: Benchmark execution and aggregate reporting.
-- Dashboard: Streamlit-based simulation and analysis interface.
+- Experiments: Reproducible benchmarks and aggregate reporting.
+- Dashboard: Streamlit-based simulation interface.
 
-NumPy and Pandas support numerical processing and analysis, while Plotly and Streamlit are used for visualization.
+NumPy and Pandas support numerical processing and analysis; Plotly and Streamlit provide visualization.
 
 ## 5. Invariants, Concurrency and Edge Conditions
 
-The implementation focuses on maintaining consistent trading and accounting behaviour.
+The implementation includes the following safeguards:
 
-Key checks include:
+- Price-time priority in the limit order book.
+- Risk validation before quote placement.
+- Order-size, inventory, notional-exposure, cash, and loss limits.
+- Transaction-fee-aware accounting.
+- Unique trade processing to prevent duplicate fills.
+- Reconciliation of executed trades with cash and inventory.
+- Input validation and recovery handling for invalid or unavailable market observations.
 
-- Orders follow price-time priority in the simulated order book.
-- Risk checks are performed before new quotes are placed.
-- Available cash and transaction fees are considered when approving buy orders.
-- Executed trades are reconciled with cash and inventory.
-- Previously processed trades are not counted again.
-- Cash balance is checked to prevent unintended negative balances.
-- Inventory and order exposure are restricted by configured risk limits.
-
-The current simulator processes trading events sequentially. Concurrent exchange operations are not implemented.
+The simulator processes events sequentially; concurrent exchange operations are not implemented.
 
 ## 6. Empirical Benchmarks and Performance Metrics
 
-The benchmark suite completed 54 runs, covering six scenarios, three strategies, and three random seeds (11, 22, and 33), with 200 steps per run.
+The benchmark suite executed 54 runs across six scenarios, three strategies, and three random seeds (11, 22, and 33), with a maximum of 200 steps per run.
 
-The adaptive strategy achieved the highest mean P&L among the three strategies in all six tested scenarios:
+Mean net P&L by scenario:
 
-- High volatility: -5897.94
-- Informed flow: -5331.97
-- Low liquidity: -5190.08
-- Normal conditions: -3845.75
-- One-sided buying pressure: -5151.10
-- Price jumps: -5375.13
+| Scenario | Fixed Spread | Inventory-Aware | Adaptive |
+|---|---:|---:|---:|
+| Normal | -5463.41 | -5199.94 | -5251.46 |
+| High Volatility | -6416.13 | -6371.41 | -6473.53 |
+| Price Jumps | -5435.18 | -5590.80 | -5418.91 |
+| Low Liquidity | -5686.84 | -5535.10 | -5621.93 |
+| Informed Flow | -5954.19 | -5832.26 | -5130.02 |
+| One-Sided Buy Pressure | -6189.49 | -5475.03 | -5078.39 |
 
-The benchmark also records median P&L, P&L standard deviation, mean drawdown, and mean fill rate.
+The adaptive strategy achieved the best mean P&L in three scenarios, including informed flow and one-sided buying pressure. However, all strategies recorded negative mean P&L in every scenario.
 
-Although the adaptive strategy performed best relative to the two baselines in these tests, all six mean P&L values were negative. These results therefore show relative performance within the configured simulator, not profitability.
+Of the 54 runs, 53 halted due to configured risk limits. Maximum-loss breaches were recorded in 53 runs, and maximum-drawdown breaches occurred in two runs. These results demonstrate the operation of risk controls, but also show that profitability has not been established.
 
 ## 7. Trade-Off Analysis and Scalability Limits
 
-The adaptive strategy responds to more market signals than the fixed-spread baseline. This can help it respond to changing market conditions, but it also results in different execution behaviour and fill rates.
+Adaptive pricing incorporates more market signals than fixed-spread quoting, but its execution ratio can be lower because it quotes more selectively. Inventory-aware pricing provides competitive results in normal, high-volatility, and low-liquidity scenarios.
 
-For example, in normal conditions, the adaptive strategy achieved a mean P&L of -3845.75, compared with -5602.40 for fixed spread and -5094.63 for inventory aware. Its mean fill rate was also lower at 0.1473.
-
-The current implementation uses a simulated exchange and a limited set of market scenarios. Its results depend on the simulator's assumptions, agent behaviour, transaction fees, and selected random seeds. More extensive testing, additional seeds, and out-of-sample scenarios would be needed before drawing broader conclusions. The system is not designed for live trading.
+The simulator uses controlled assumptions, a limited set of competing agents, and three random seeds. Results depend on these assumptions, market behaviour, transaction fees, and risk thresholds. Further testing with more seeds, additional adversarial scenarios, and out-of-sample data is required. The implementation is a research and simulation prototype, not a validated live-trading system.
 
 ## 8. AI Assistance Audit Log
 
-ChatGPT was used as a development assistant for debugging, reviewing implementation logic, improving tests, and preparing project documentation.
+ChatGPT was used to assist with code review, debugging, test development, and documentation.
 
-One issue arose during risk-management development: an initial cash check did not account for trades being filled during market advancement before the accounting ledger was updated. This caused a negative-cash assertion during simulation. The issue was investigated and the execution flow was updated to reconcile pending trades before evaluating new quotes.
+During an AI-assisted pricing-model revision, inventory validation against the configured maximum was inadvertently omitted. The existing test suite detected the regression because an inventory value above the configured limit was no longer rejected. The validation was restored, and the complete test suite subsequently passed.
 
-AI-assisted suggestions were reviewed against the actual implementation and test results rather than accepted without verification. Final implementation and testing were performed in the project environment.
+AI-generated suggestions were checked against implementation behaviour and automated tests. Final execution and verification were performed in the local project environment.
+
