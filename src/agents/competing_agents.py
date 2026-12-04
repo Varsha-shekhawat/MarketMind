@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 from abc import ABC, abstractmethod
 
@@ -36,15 +37,24 @@ class RandomTrader(TradingAgent):
         max_offset: int = 5,
     ) -> None:
         super().__init__("RANDOM", seed)
-        if min_quantity <= 0 or max_quantity < min_quantity or max_offset <= 0:
+
+        if (
+            min_quantity <= 0
+            or max_quantity < min_quantity
+            or max_offset <= 0
+        ):
             raise ValueError("Invalid random trader parameters.")
+
         self.min_quantity = min_quantity
         self.max_quantity = max_quantity
         self.max_offset = max_offset
 
     def act(self, exchange: SimulatedExchange) -> list[Trade]:
         side = self.rng.choice([Side.BUY, Side.SELL])
-        quantity = self.rng.randint(self.min_quantity, self.max_quantity)
+        quantity = self.rng.randint(
+            self.min_quantity,
+            self.max_quantity,
+        )
         offset = self.rng.randint(1, self.max_offset)
         reference = round(exchange.reference_price)
 
@@ -55,12 +65,15 @@ class RandomTrader(TradingAgent):
         )
 
         return exchange.book.submit_order(
-            self._next_order_id(), side, price, quantity
+            self._next_order_id(),
+            side,
+            price,
+            quantity,
         )
 
 
 class MomentumTrader(TradingAgent):
-    """Uses recent reference-price movement to choose a market-order direction."""
+    """Uses recent reference-price movement to choose market-order direction."""
 
     def __init__(
         self,
@@ -69,8 +82,10 @@ class MomentumTrader(TradingAgent):
         threshold: float = 0.0,
     ) -> None:
         super().__init__("MOMENTUM", seed)
+
         if quantity <= 0 or threshold < 0:
             raise ValueError("Invalid momentum trader parameters.")
+
         self.quantity = quantity
         self.threshold = threshold
         self.previous_price: float | None = None
@@ -89,14 +104,21 @@ class MomentumTrader(TradingAgent):
             return []
 
         side = Side.BUY if change > 0 else Side.SELL
+
         trades, _ = exchange.submit_market_order(
-            self._next_order_id(), side, self.quantity
+            self._next_order_id(),
+            side,
+            self.quantity,
         )
+
         return trades
 
 
 class InformedTrader(TradingAgent):
-    """Trades using a private fair-value estimate unavailable to other agents."""
+    """
+    Trades using private fair value while respecting finite capital,
+    available liquidity, and a hard position limit.
+    """
 
     def __init__(
         self,
@@ -104,15 +126,145 @@ class InformedTrader(TradingAgent):
         seed: int = 44,
         quantity: int = 4,
         edge_threshold: float = 1.0,
+        initial_cash: float = 500_000.0,
+        initial_inventory: int = 50,
+        max_position: int = 100,
     ) -> None:
         super().__init__("INFORMED", seed)
 
-        if private_fair_value <= 0 or quantity <= 0 or edge_threshold < 0:
-            raise ValueError("Invalid informed trader parameters.")
+        if (
+            not math.isfinite(private_fair_value)
+            or private_fair_value <= 0
+        ):
+            raise ValueError("Private fair value must be positive and finite.")
 
-        self.private_fair_value = private_fair_value
+        if (
+            isinstance(quantity, bool)
+            or not isinstance(quantity, int)
+            or quantity <= 0
+        ):
+            raise ValueError("Quantity must be a positive integer.")
+
+        if (
+            not math.isfinite(edge_threshold)
+            or edge_threshold < 0
+        ):
+            raise ValueError("Edge threshold must be finite and non-negative.")
+
+        if (
+            not math.isfinite(initial_cash)
+            or initial_cash < 0
+        ):
+            raise ValueError("Initial cash must be finite and non-negative.")
+
+        if (
+            isinstance(initial_inventory, bool)
+            or not isinstance(initial_inventory, int)
+            or initial_inventory < 0
+        ):
+            raise ValueError("Initial inventory must be a non-negative integer.")
+
+        if (
+            isinstance(max_position, bool)
+            or not isinstance(max_position, int)
+            or max_position <= 0
+        ):
+            raise ValueError("Maximum position must be a positive integer.")
+
+        if initial_inventory > max_position:
+            raise ValueError("Initial inventory cannot exceed maximum position.")
+
+        self.private_fair_value = float(private_fair_value)
         self.quantity = quantity
-        self.edge_threshold = edge_threshold
+        self.edge_threshold = float(edge_threshold)
+
+        self.cash = float(initial_cash)
+        self.inventory = initial_inventory
+        self.max_position = max_position
+
+    def _affordable_buy_quantity(
+        self,
+        exchange: SimulatedExchange,
+        requested_quantity: int,
+    ) -> int:
+        """Calculate affordable quantity using actual displayed ask levels."""
+
+        position_capacity = self.max_position - self.inventory
+
+        if position_capacity <= 0 or self.cash <= 0:
+            return 0
+
+        depth = exchange.book.get_depth(
+            levels=max(len(exchange.book.asks), 1)
+        )
+
+        remaining_cash = self.cash
+        affordable_quantity = 0
+
+        quantity_limit = min(
+            requested_quantity,
+            position_capacity,
+        )
+
+        for price, available_quantity in depth["asks"]:
+            if affordable_quantity >= quantity_limit:
+                break
+
+            affordable_at_level = int(remaining_cash // price)
+
+            if affordable_at_level <= 0:
+                break
+
+            fillable = min(
+                available_quantity,
+                affordable_at_level,
+                quantity_limit - affordable_quantity,
+            )
+
+            affordable_quantity += fillable
+            remaining_cash -= fillable * price
+
+        return affordable_quantity
+
+    def _available_sell_quantity(
+        self,
+        exchange: SimulatedExchange,
+        requested_quantity: int,
+    ) -> int:
+        """Limit selling to owned inventory and displayed bid liquidity."""
+
+        if self.inventory <= 0:
+            return 0
+
+        depth = exchange.book.get_depth(
+            levels=max(len(exchange.book.bids), 1)
+        )
+
+        available_bid_quantity = sum(
+            quantity for _, quantity in depth["bids"]
+        )
+
+        return min(
+            requested_quantity,
+            self.inventory,
+            available_bid_quantity,
+        )
+
+    def _update_account(self, trades: list[Trade], order_id: str) -> None:
+        """Update cash and inventory from actual executions only."""
+
+        for trade in trades:
+            if trade.buy_order_id == order_id:
+                self.cash -= trade.price * trade.quantity
+                self.inventory += trade.quantity
+
+            elif trade.sell_order_id == order_id:
+                self.cash += trade.price * trade.quantity
+                self.inventory -= trade.quantity
+
+        # Small floating-point tolerance for cash reconciliation.
+        if abs(self.cash) < 1e-9:
+            self.cash = 0.0
 
     def act(self, exchange: SimulatedExchange) -> list[Trade]:
         observed_price = exchange.reference_price
@@ -120,14 +272,36 @@ class InformedTrader(TradingAgent):
 
         if edge > self.edge_threshold:
             side = Side.BUY
+
+            allowed_quantity = self._affordable_buy_quantity(
+                exchange,
+                self.quantity,
+            )
+
         elif edge < -self.edge_threshold:
             side = Side.SELL
+
+            allowed_quantity = self._available_sell_quantity(
+                exchange,
+                self.quantity,
+            )
+
         else:
             return []
 
-        trades, _ = exchange.submit_market_order(
-            self._next_order_id(), side, self.quantity
+        if allowed_quantity <= 0:
+            return []
+
+        order_id = self._next_order_id()
+
+        trades, _unfilled = exchange.submit_market_order(
+            order_id,
+            side,
+            allowed_quantity,
         )
+
+        self._update_account(trades, order_id)
+
         return trades
 
 
@@ -150,9 +324,15 @@ class LiquidityTaker(TradingAgent):
 
     def act(self, exchange: SimulatedExchange) -> list[Trade]:
         side = self.rng.choice([Side.BUY, Side.SELL])
-        quantity = self.rng.randint(self.min_quantity, self.max_quantity)
+        quantity = self.rng.randint(
+            self.min_quantity,
+            self.max_quantity,
+        )
 
         trades, _ = exchange.submit_market_order(
-            self._next_order_id(), side, quantity
+            self._next_order_id(),
+            side,
+            quantity,
         )
+
         return trades
